@@ -75,3 +75,26 @@ CREATE TABLE IF NOT EXISTS shares (
   UNIQUE (basket_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS shares_user_idx ON shares (user_id);
+
+-- ---- Security (added after the first release; ALTERs keep old databases working) ----
+
+-- Every sign-in is a session. The token names its session, so signing out
+-- (or "sign out everywhere") kills the token on the server, not just on the phone.
+CREATE TABLE IF NOT EXISTS sessions (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id),
+  device       TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revoked_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+
+-- Wrong passwords lock the account for a while, whichever IP they come from.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login_failures INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login_locked_until TIMESTAMPTZ;
+
+-- Transaction PIN: needed to send money out of the wallet (withdrawals, paying a share).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_failures INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_locked_until TIMESTAMPTZ;

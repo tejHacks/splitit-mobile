@@ -9,6 +9,7 @@ import { naira } from '@/lib/money';
 import { queryClient, keys, refreshMoney, useBasket, useWallet } from '@/lib/query';
 import type { Basket, Share as ShareT } from '@/lib/types';
 import { Amount, Button, Leader, Notice, Progress, Rule, Screen, Section, Status, Txt } from '@/ui/kit';
+import { useConfirmWithPin } from '@/ui/pin';
 import { usePalette } from '@/ui/theme';
 
 export default function BasketScreen() {
@@ -20,6 +21,7 @@ export default function BasketScreen() {
   const [error, setError] = useState<string | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [copied, setCopied] = useState(false);
+  const { confirm, sheet } = useConfirmWithPin();
 
   const b = q.data;
   if (!b) {
@@ -30,11 +32,13 @@ export default function BasketScreen() {
     );
   }
 
-  async function act(key: string, fn: () => Promise<Basket>, success = false) {
+  async function act(key: string, fn: () => Promise<Basket | undefined>, success = false) {
     setBusy(key);
     setError(null);
     try {
-      queryClient.setQueryData(keys.basket(id), await fn());
+      const next = await fn();
+      if (!next) return; // backed out of the PIN sheet
+      queryClient.setQueryData(keys.basket(id), next);
       if (success) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshMoney();
     } catch (e) {
@@ -77,7 +81,7 @@ export default function BasketScreen() {
           <Button title={`Collect ${naira(b.heldKobo)} into my wallet`} kind="green" loading={busy === 'release'} onPress={() => void act('release', () => api.release(b.id), true)} />
         ) : mine && mine.status === 'unpaid' && collecting ? (
           balance >= mine.amountKobo ? (
-            <Button title={`Pay my ${naira(mine.amountKobo)}`} kind="green" loading={busy === 'pay'} onPress={() => void act('pay', () => api.payShare(b.id, mine.id), true)} />
+            <Button title={`Pay my ${naira(mine.amountKobo)}`} kind="green" loading={busy === 'pay'} onPress={() => void act('pay', () => confirm('Pay my share', `Pay ${naira(mine.amountKobo)} into “${b.title}”. It’s held there until ${b.organizer.fullName.split(' ')[0]} collects.`, (pin) => api.payShare(b.id, mine.id, pin)), true)} />
           ) : (
             <Button title={`Add money to pay ${naira(mine.amountKobo)}`} onPress={() => router.push('/add-money')} />
           )
@@ -182,6 +186,7 @@ export default function BasketScreen() {
       {b.isOrganizer && (collecting || b.status === 'funded') ? (
         <Button title="Cancel basket and refund everyone" kind="danger" loading={busy === 'cancel'} onPress={confirmCancel} style={{ marginTop: 36 }} />
       ) : null}
+      {sheet}
     </Screen>
   );
 }

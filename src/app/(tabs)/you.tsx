@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { useState } from 'react';
+import { router } from 'expo-router';
 import { Alert, Pressable } from 'react-native';
 import { API_URL } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -28,6 +29,13 @@ export default function You() {
       <Txt v="small" style={{ marginTop: 8, maxWidth: 320 }}>
         Share your tag so organizers can put you straight into their baskets.
       </Txt>
+
+      <Section label="Security">
+        <Pressable onPress={() => router.push('/security')} accessibilityRole="button" style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}>
+          <Leader left="Transaction PIN" right={user.hasPin ? 'On' : 'Set one now'} rightColor={user.hasPin ? c.green : c.amber} />
+          <Leader left="App lock, devices, account" right="Open" muted />
+        </Pressable>
+      </Section>
 
       <Section label="Account">
         <Leader left="Email" right={user.email} />

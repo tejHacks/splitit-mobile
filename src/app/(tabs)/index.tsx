@@ -52,6 +52,12 @@ export default function Home() {
 
       {wallet.error ? <Notice>{(wallet.error as Error).message}</Notice> : null}
 
+      {user && !user.hasPin ? (
+        <Pressable onPress={() => router.push('/set-pin')} accessibilityRole="button" style={{ marginTop: 18 }}>
+          <Notice tone="info">Set a transaction PIN so only you can move your money. It takes a minute.</Notice>
+        </Pressable>
+      ) : null}
+
       {owed.length ? (
         <Section label="Waiting on you">
           {owed.map(({ b, s }) => (

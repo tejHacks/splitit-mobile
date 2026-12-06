@@ -11,14 +11,20 @@
       "bundleIdentifier": "com.olateju.splitit",
       "supportsTablet": false,
       "infoPlist": {
-        "NSCameraUsageDescription": "SplitIt uses the camera only to scan a basket's QR code."
+        "NSCameraUsageDescription": "SplitIt uses the camera only to scan a basket's QR code.",
+        "NSFaceIDUsageDescription": "SplitIt uses Face ID to unlock the app and to confirm payments, only if you turn it on."
       }
     },
     "android": {
       "package": "com.olateju.splitit",
       "allowBackup": false,
-      "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#F4F1EA" },
-      "permissions": ["android.permission.CAMERA"],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#F4F1EA"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW",
@@ -28,12 +34,43 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "SplitIt uses Face ID to unlock the app and to confirm payments, only if you turn it on."
+        }
+      ],
       "expo-web-browser",
       "expo-font",
-      ["expo-camera", { "cameraPermission": "SplitIt uses the camera only to scan a basket's QR code.", "microphonePermission": false, "recordAudioAndroid": false }],
-      ["expo-splash-screen", { "backgroundColor": "#F4F1EA", "image": "./assets/icon.png", "imageWidth": 96, "dark": { "backgroundColor": "#141412" } }]
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SplitIt uses the camera only to scan a basket's QR code.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F4F1EA",
+          "image": "./assets/icon.png",
+          "imageWidth": 96,
+          "dark": {
+            "backgroundColor": "#141412"
+          }
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "SplitIt uses Face ID to unlock the app and to confirm payments, only if you turn it on."
+        }
+      ]
     ],
-    "experiments": { "typedRoutes": false, "reactCompiler": true }
+    "experiments": {
+      "typedRoutes": false,
+      "reactCompiler": true
+    }
   }
 }

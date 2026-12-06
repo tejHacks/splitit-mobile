@@ -23,35 +23,56 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+export interface Claims {
+  userId: string;
+  sessionId: string;
+}
+
 export interface Tokens {
-  sign(userId: string): Promise<string>;
-  verify(token: string): Promise<string>;
+  sign(claims: Claims): Promise<string>;
+  verify(token: string): Promise<Claims>;
 }
 
 export function makeTokens(secret: string): Tokens {
   const key = new TextEncoder().encode(secret);
   return {
-    sign: (userId) =>
-      new SignJWT({}).setProtectedHeader({ alg: 'HS256' }).setSubject(userId).setIssuedAt().setExpirationTime('30d').sign(key),
+    sign: ({ userId, sessionId }) =>
+      new SignJWT({ sid: sessionId })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setSubject(userId)
+        .setAudience('splitit-app')
+        .setIssuedAt()
+        .setExpirationTime('30d')
+        .sign(key),
     async verify(token) {
-      const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] });
-      if (!payload.sub) throw new Error('no subject');
-      return payload.sub;
+      const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'], audience: 'splitit-app' });
+      if (!payload.sub || typeof payload.sid !== 'string') throw new Error('incomplete token');
+      return { userId: payload.sub, sessionId: payload.sid };
     },
   };
 }
 
-export function requireAuth(tokens: Tokens) {
+/** Valid signature isn't enough: the session must still be live, so signing out really ends it. */
+export function requireAuth(tokens: Tokens, sessionIsLive: (sessionId: string, userId: string) => Promise<boolean>) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return next(new HttpError(401, 'Sign in to continue'));
+    let claims: Claims;
     try {
-      res.locals.userId = await tokens.verify(header.slice(7));
-      next();
+      claims = await tokens.verify(header.slice(7));
     } catch {
-      next(new HttpError(401, 'Your session has expired. Sign in again.'));
+      return next(new HttpError(401, 'Your session has expired. Sign in again.'));
     }
+    try {
+      if (!(await sessionIsLive(claims.sessionId, claims.userId))) return next(new HttpError(401, 'You were signed out. Sign in again.'));
+    } catch (err) {
+      return next(err);
+    }
+    res.locals.userId = claims.userId;
+    res.locals.sessionId = claims.sessionId;
+    next();
   };
 }
 
 export const userId = (res: Response): string => res.locals.userId as string;
+export const sessionId = (res: Response): string => res.locals.sessionId as string;

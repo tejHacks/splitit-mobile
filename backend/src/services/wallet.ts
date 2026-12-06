@@ -2,7 +2,7 @@ import type { Deps } from '../deps.ts';
 import type { Db } from '../db.ts';
 import { badRequest, notFound } from '../errors.ts';
 import { newId } from '../ids.ts';
-import { MAX_TOPUP, MIN_TOPUP, MIN_WITHDRAWAL, NAIRA, topupQuote, transferFee } from '../money.ts';
+import { DAILY_WITHDRAWAL_LIMIT, MAX_TOPUP, MIN_TOPUP, MIN_WITHDRAWAL, NAIRA, NEW_ACCOUNT_WITHDRAWAL_LIMIT, topupQuote, transferFee } from '../money.ts';
 import { PaystackError, type ChargeStatus } from '../paystack.ts';
 import { moveMoney } from './ledger.ts';
 
@@ -131,6 +131,25 @@ export async function withdraw(deps: Deps, userId: string, input: { amountKobo: 
   const memo = `To ${account.bankName} ••${account.accountNumber.slice(-4)}`;
 
   await deps.db.tx(async (sql) => {
+    // Lock the user first so two withdrawals at once can't both slip under the limit.
+    const [u] = await sql.query<{ is_new: boolean }>(
+      `SELECT created_at > now() - interval '24 hours' AS is_new FROM users WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    const [{ sent }] = (await sql.query<{ sent: number }>(
+      `SELECT COALESCE(SUM(amount_kobo), 0)::bigint AS sent FROM withdrawals
+        WHERE user_id = $1 AND status IN ('pending', 'success') AND created_at > now() - interval '24 hours'`,
+      [userId],
+    )) as [{ sent: number }];
+    const limit = u?.is_new ? NEW_ACCOUNT_WITHDRAWAL_LIMIT : DAILY_WITHDRAWAL_LIMIT;
+    if (sent + amountKobo > limit) {
+      const left = Math.max(0, limit - sent);
+      throw badRequest(
+        u?.is_new
+          ? `New accounts can send up to ${naira(limit)} to banks in their first day. You can send ${naira(left)} more today.`
+          : `You can send up to ${naira(limit)} to banks in 24 hours. You can send ${naira(left)} more today.`,
+      );
+    }
     await moveMoney(sql, { userId, deltaKobo: -(amountKobo + feeKobo), kind: 'withdrawal', reference, memo });
     await sql.query(
       `INSERT INTO withdrawals (reference, user_id, amount_kobo, fee_kobo, bank_name, account_number, account_name)

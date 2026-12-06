@@ -27,12 +27,29 @@ Basket ──organiser cancels──► refunds to each payer's wallet
 - Webhooks are verified with HMAC-SHA512 over the raw body (constant-time compare). Underpaid charges or non-NGN charges are not credited.
 - Passwords use scrypt. Tokens are kept in the iOS Keychain / Android Keystore (device-only). Account ids never leave the API; people are shown by name and @tag.
 
+### Keeping someone else's hands off your money
+
+| Threat | What stops it |
+| --- | --- |
+| Someone picks up your unlocked phone | **App lock**: Face ID / Touch ID when SplitIt opens and after a minute away. Sheets close before it locks. |
+| …and tries to send money anyway | **Transaction PIN** on every withdrawal and share payment, checked on the server. 5 wrong tries locks it for 30 minutes. Weak PINs (1234, 0000, 2580…) are refused. Setting or changing it needs the password. |
+| Typing the PIN where people can see | **Pay with Face ID**: the PIN sits in the Keychain behind biometrics (`requireAuthentication`), so it only comes out for the owner's face. No "passed: true" flag to fake. |
+| A stolen or copied login token | **Server-side sessions.** Every token names a session; signing out kills it on the server. *Security → Sign out other phones* ends every other session at once, and shows which devices are signed in. |
+| Password guessing | 20 attempts per IP per 15 minutes, plus a **per-account lock** after 5 wrong passwords (15 minutes), whichever IP they come from. |
+| Stolen card → top up → cash out | Withdrawals capped at **₦20,000 in an account's first day** and **₦500,000 per 24 hours** after that, checked under a row lock so parallel requests can't slip past. |
+| Guessing basket codes, hammering bank lookups | Per-account rate limits on code lookups (40/15 min), account-name lookups (30/15 min) and payments (20/15 min). |
+| Balance showing in the app switcher | iOS blurs SplitIt in the switcher; a plain cover goes over it whenever the app isn't in front. |
+| Snooping on Wi-Fi | Release builds refuse any API URL that isn't `https://`. |
+| Other websites calling the API | No CORS headers at all; Helmet security headers on. |
+
+**Deleting your account** (Security screen) needs your password and an empty wallet with no open baskets. Your name, email, phone and tag are wiped; ledger rows stay, as financial records must.
+
 ## Run it
 
 ```bash
 # API (embedded Postgres + mock payments, no setup needed)
 cd backend && npm install && npm run dev      # http://localhost:4000
-npm run seed                                   # demo data: ada@splitit.test / marketday2026
+npm run seed                                   # demo data: ada@splitit.test / marketday2026, PIN 4826
 
 # App (needs a dev build for the splitit:// return from checkout)
 cd .. && npm install && npx expo run:ios
@@ -59,8 +76,10 @@ With no key, the API runs in **mock mode**. A fake checkout page stands in for P
 ## Tests
 
 ```bash
-cd backend && npm test   # 25: fees, sign-in, top-ups, webhooks (signature, retries, underpayment),
-                         #     baskets end to end, refunds, racing payments, withdrawals and reversals
+cd backend && npm test   # 37: fees, sign-in, top-ups, webhooks (signature, retries, underpayment),
+                         #     baskets end to end, refunds, racing payments, withdrawals and reversals,
+                         #     sessions and sign-out, password and PIN lockouts, withdrawal limits,
+                         #     account deletion, CORS and headers
 cd .. && npm test        # app money helpers (match the API's numbers)
 ```
 
@@ -70,10 +89,10 @@ The API tests run against a real Postgres (PGlite in memory) and a fake Paystack
 
 ```
 src/app/            screens (expo-router): welcome, sign-in/up, tabs (home, baskets, activity, you),
-                    basket/[id], new-basket, join (code or QR), add-money, withdraw
-src/lib/            API client, session (SecureStore), react-query hooks, money helpers
-src/ui/             theme (paper, ink, one green) and the small UI kit
-backend/src/        app.ts (routes), services/ (ledger, wallet, baskets, users), paystack.ts, schema.sql
+                    basket/[id], new-basket, join (code or QR), add-money, withdraw, set-pin, security
+src/lib/            API client, session (SecureStore), app lock, react-query hooks, money helpers
+src/ui/             theme (paper, ink, one green), the small UI kit, PIN pad
+backend/src/        app.ts (routes), services/ (ledger, wallet, baskets, users, security), paystack.ts, schema.sql
 backend/test/       node:test suites
 ```
 

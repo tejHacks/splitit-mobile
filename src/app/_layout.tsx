@@ -7,6 +7,7 @@ import { useEffect } from 'react';
 import { useColorScheme } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { queryClient } from '@/lib/query';
+import { AppLockProvider } from '@/lib/lock';
 import { SessionProvider, useSession } from '@/lib/session';
 import { usePalette } from '@/ui/theme';
 
@@ -17,7 +18,9 @@ export default function Root() {
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
-          <Navigation />
+          <AppLockProvider>
+            <Navigation />
+          </AppLockProvider>
         </SessionProvider>
       </QueryClientProvider>
     </SafeAreaProvider>
@@ -62,6 +65,8 @@ function Navigation() {
           <Stack.Screen name="withdraw" options={modal} />
           <Stack.Screen name="join" options={modal} />
           <Stack.Screen name="wallet" options={{ headerShown: false }} />
+          <Stack.Screen name="set-pin" options={modal} />
+          <Stack.Screen name="security" />
         </Stack.Protected>
       </Stack>
     </>

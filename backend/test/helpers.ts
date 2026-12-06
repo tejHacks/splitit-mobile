@@ -11,7 +11,7 @@ export async function startApi(opts: { payments?: (publicUrl: string) => Payment
   const db = await connectPglite();
   const payments = opts.payments?.(config.publicUrl) ?? mockPayments(config.publicUrl);
   const logs: string[] = [];
-  const app = createApp({ config, db, payments, log: (m) => logs.push(m) }, makeTokens(config.jwtSecret), { authLimit: 1000 });
+  const app = createApp({ config, db, payments, log: (m) => logs.push(m) }, makeTokens(config.jwtSecret), { relaxLimits: true });
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -30,11 +30,16 @@ export async function startApi(opts: { payments?: (publicUrl: string) => Payment
   }
 
   let n = 0;
-  async function user(name = 'Ada Obi') {
+  async function user(name = 'Ada Obi', opts: { pin?: boolean } = {}) {
     n++;
     const r = await call('POST', '/auth/signup', { fullName: name, email: `u${n}@example.com`, phone: `0803000${String(n).padStart(4, '0')}`, password: 'longenough1' });
     if (r.status !== 201) throw new Error(JSON.stringify(r.body));
-    return { token: r.body.token as string, tag: r.body.user.tag as string };
+    const token = r.body.token as string;
+    if (opts.pin !== false) {
+      const p = await call('PUT', '/me/pin', { password: 'longenough1', pin: PIN }, token);
+      if (p.status !== 200) throw new Error(JSON.stringify(p.body));
+    }
+    return { token, tag: r.body.user.tag as string };
   }
 
   /** Tops up through the fake checkout, the same way the app does. */
@@ -47,5 +52,8 @@ export async function startApi(opts: { payments?: (publicUrl: string) => Payment
 
   return { call, user, fund, db, logs, close: () => new Promise<void>((r) => server.close(() => db.close().then(r))) };
 }
+
+/** Transaction PIN every test user gets unless asked not to. */
+export const PIN = '4826';
 
 export const sign = (secret: string, body: string) => createHmac('sha512', secret).update(body).digest('hex');

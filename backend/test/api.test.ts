@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { startApi } from './helpers.ts';
+import { PIN, startApi } from './helpers.ts';
 
 let api: Awaited<ReturnType<typeof startApi>>;
 before(async () => { api = await startApi(); });
@@ -129,13 +129,13 @@ describe('baskets', () => {
 
     const adaShare = basket.shares.find((s: any) => s.label === 'Ada');
     // Bayo can't pay Ada's share; Ada can.
-    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, undefined, bayo.token)).status, 403);
-    const paidAda = await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, undefined, ada.token);
+    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, { pin: PIN }, bayo.token)).status, 403);
+    const paidAda = await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, { pin: PIN }, ada.token);
     assert.equal(paidAda.body.heldKobo, 30_000_00);
-    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, undefined, ada.token)).status, 409);
+    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${adaShare.id}/pay`, { pin: PIN }, ada.token)).status, 409);
 
     // Bayo takes the open share and pays; can't take a second one.
-    const paidBayo = await api.call('POST', `/baskets/${basket.id}/shares/${open.id}/pay`, undefined, bayo.token);
+    const paidBayo = await api.call('POST', `/baskets/${basket.id}/shares/${open.id}/pay`, { pin: PIN }, bayo.token);
     assert.equal(paidBayo.status, 200);
     assert.equal(paidBayo.body.myShareId, open.id);
 
@@ -165,7 +165,7 @@ describe('baskets', () => {
     const { ada, basket } = await setup();
     await api.fund(ada.token, 100_00);
     const share = basket.shares.find((s: any) => s.label === 'Ada');
-    const r = await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, undefined, ada.token);
+    const r = await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, { pin: PIN }, ada.token);
     assert.equal(r.status, 402);
     assert.equal((await api.call('GET', `/baskets/${basket.id}`, undefined, ada.token)).body.heldKobo, 0);
     assert.equal((await api.call('GET', '/wallet', undefined, ada.token)).body.balanceKobo, 100_00);
@@ -175,7 +175,7 @@ describe('baskets', () => {
     const { org, ada, basket } = await setup();
     await api.fund(ada.token, 30_000_00);
     const share = basket.shares.find((s: any) => s.label === 'Ada');
-    await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, undefined, ada.token);
+    await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, { pin: PIN }, ada.token);
     assert.equal((await api.call('GET', '/wallet', undefined, ada.token)).body.balanceKobo, 0);
 
     const c = await api.call('POST', `/baskets/${basket.id}/cancel`, undefined, org.token);
@@ -183,14 +183,14 @@ describe('baskets', () => {
     const w = await api.call('GET', '/wallet', undefined, ada.token);
     assert.equal(w.body.balanceKobo, 30_000_00);
     assert.equal(w.body.activity[0].kind, 'refund');
-    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, undefined, ada.token)).status, 409);
+    assert.equal((await api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, { pin: PIN }, ada.token)).status, 409);
   });
 
   test('two payments racing for the same share: only one goes through', async () => {
     const { ada, basket } = await setup();
     await api.fund(ada.token, 90_000_00);
     const share = basket.shares.find((s: any) => s.label === 'Ada');
-    const results = await Promise.all(Array.from({ length: 5 }, () => api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, undefined, ada.token)));
+    const results = await Promise.all(Array.from({ length: 5 }, () => api.call('POST', `/baskets/${basket.id}/shares/${share.id}/pay`, { pin: PIN }, ada.token)));
     assert.equal(results.filter((r) => r.status === 200).length, 1);
     assert.equal((await api.call('GET', '/wallet', undefined, ada.token)).body.balanceKobo, 60_000_00);
   });
@@ -205,7 +205,7 @@ describe('withdrawals', () => {
     const resolved = await api.call('POST', '/banks/resolve', { bankCode: gtb.code, accountNumber: '0123456789' }, me.token);
     assert.equal(resolved.body.accountName, 'TEST ACCOUNT 6789');
 
-    const w = await api.call('POST', '/wallet/withdrawals', { amountKobo: 10_000_00, bankCode: gtb.code, accountNumber: '0123456789' }, me.token);
+    const w = await api.call('POST', '/wallet/withdrawals', { amountKobo: 10_000_00, bankCode: gtb.code, accountNumber: '0123456789', pin: PIN }, me.token);
     assert.equal(w.status, 201);
     assert.equal(w.body.status, 'success');
     assert.equal(w.body.feeKobo, 25_00);
@@ -215,7 +215,7 @@ describe('withdrawals', () => {
   test('a failed transfer puts the money back', async () => {
     const me = await api.user();
     await api.fund(me.token, 5_000_00);
-    const w = await api.call('POST', '/wallet/withdrawals', { amountKobo: 1_000_00, bankCode: '058', accountNumber: '1234560000' }, me.token);
+    const w = await api.call('POST', '/wallet/withdrawals', { amountKobo: 1_000_00, bankCode: '058', accountNumber: '1234560000', pin: PIN }, me.token);
     assert.equal(w.body.status, 'failed');
     const wallet = await api.call('GET', '/wallet', undefined, me.token);
     assert.equal(wallet.body.balanceKobo, 5_000_00);
@@ -225,7 +225,7 @@ describe('withdrawals', () => {
   test("can't withdraw more than you have", async () => {
     const me = await api.user();
     await api.fund(me.token, 1_000_00);
-    const r = await api.call('POST', '/wallet/withdrawals', { amountKobo: 1_000_00, bankCode: '058', accountNumber: '0123456789' }, me.token);
+    const r = await api.call('POST', '/wallet/withdrawals', { amountKobo: 1_000_00, bankCode: '058', accountNumber: '0123456789', pin: PIN }, me.token);
     assert.equal(r.status, 402); // ₦1,000 + ₦10 fee > ₦1,000
   });
 });

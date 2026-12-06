@@ -4,6 +4,10 @@ export const NAIRA = 100;
 export const MIN_TOPUP = 100 * NAIRA;
 export const MAX_TOPUP = 1_000_000 * NAIRA;
 export const MIN_WITHDRAWAL = 100 * NAIRA;
+/** Most that can leave the wallet for banks in any 24 hours. */
+export const DAILY_WITHDRAWAL_LIMIT = 500_000 * NAIRA;
+/** Lower cap for accounts under a day old: slows down "top up with a stolen card, cash out at once". */
+export const NEW_ACCOUNT_WITHDRAWAL_LIMIT = 20_000 * NAIRA;
 
 /**
  * Paystack's fee for a local Naira charge of `chargeKobo`:

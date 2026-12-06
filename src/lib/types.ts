@@ -5,6 +5,7 @@ export interface User {
   phone: string;
   tag: string;
   balanceKobo: number;
+  hasPin: boolean;
 }
 
 export type ShareStatus = 'unpaid' | 'paid' | 'cash';
@@ -48,4 +49,12 @@ export interface Wallet {
 export interface Bank {
   name: string;
   code: string;
+}
+
+export interface Device {
+  id: string;
+  device: string;
+  signedInAt: string;
+  lastSeenAt: string;
+  current: boolean;
 }

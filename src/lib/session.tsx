@@ -12,6 +12,8 @@ interface SessionValue {
   user: User | null;
   signIn: (token: string, user: User) => Promise<void>;
   signOut: () => Promise<void>;
+  /** After the server changes the user (e.g. a PIN was set). */
+  setUser: (u: User) => void;
 }
 
 const Ctx = createContext<SessionValue | null>(null);
@@ -20,12 +22,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
 
-  const signOut = useCallback(async () => {
+  /** Forget the session on this phone only (the server already said it's dead). */
+  const forget = useCallback(async () => {
     setToken(null);
     setUser(null);
     queryClient.clear();
     await SecureStore.deleteItemAsync(KEY);
   }, []);
+
+  const signOut = useCallback(async () => {
+    // End the session on the server too, so a copied token stops working.
+    // Best effort: if we're offline, the local sign-out still happens.
+    await api.logout().catch(() => {});
+    await forget();
+  }, [forget]);
 
   const signIn = useCallback(async (token: string, u: User) => {
     setToken(token);
@@ -34,7 +44,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    setOnUnauthorized(() => void signOut());
+    setOnUnauthorized(() => void forget());
     (async () => {
       const saved = await SecureStore.getItemAsync(KEY);
       if (saved) {
@@ -47,9 +57,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       setReady(true);
     })();
-  }, [signOut]);
+  }, [forget]);
 
-  const value = useMemo(() => ({ ready, user, signIn, signOut }), [ready, user, signIn, signOut]);
+  const value = useMemo(() => ({ ready, user, signIn, signOut, setUser }), [ready, user, signIn, signOut]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

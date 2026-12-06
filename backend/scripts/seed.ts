@@ -1,6 +1,7 @@
 // Demo data for a local API in mock-payments mode: npm run seed
-// Sign in as ada@splitit.test / marketday2026
+// Sign in as ada@splitit.test / marketday2026. Every demo account's transaction PIN is 4826.
 const API = process.env.API_URL ?? 'http://localhost:4000';
+const PIN = '4826';
 
 async function call(method: string, path: string, body?: unknown, token?: string) {
   const res = await fetch(API + path, {
@@ -15,11 +16,14 @@ async function call(method: string, path: string, body?: unknown, token?: string
 }
 
 async function account(fullName: string, email: string, phone: string) {
+  let session;
   try {
-    return await call('POST', '/auth/signup', { fullName, email, phone, password: 'marketday2026' });
+    session = await call('POST', '/auth/signup', { fullName, email, phone, password: 'marketday2026' });
   } catch {
-    return call('POST', '/auth/login', { identifier: email, password: 'marketday2026' });
+    session = await call('POST', '/auth/login', { identifier: email, password: 'marketday2026' });
   }
+  await call('PUT', '/me/pin', { password: 'marketday2026', pin: PIN }, session.token);
+  return session;
 }
 
 async function fund(token: string, naira: number) {
@@ -54,7 +58,7 @@ const oil = await call('POST', '/baskets', {
 }, ada.token);
 for (const [who, label] of [[ada, 'Ada'], [kemi, 'Kemi'], [tunde, 'Tunde']] as const) {
   const s = oil.shares.find((x: { label: string }) => x.label === label);
-  await call('POST', `/baskets/${oil.id}/shares/${s.id}/pay`, undefined, who.token);
+  await call('POST', `/baskets/${oil.id}/shares/${s.id}/pay`, { pin: PIN }, who.token);
 }
 await call('POST', `/baskets/${oil.id}/release`, undefined, ada.token);
 
@@ -72,7 +76,7 @@ const rice = await call('POST', '/baskets', {
     { label: 'Bayo', amountKobo: 3_000_000 },
   ],
 }, chioma.token);
-await call('POST', `/baskets/${rice.id}/shares/${rice.shares[0].id}/pay`, undefined, chioma.token);
+await call('POST', `/baskets/${rice.id}/shares/${rice.shares[0].id}/pay`, { pin: PIN }, chioma.token);
 
 // Ada's own market run, collecting now.
 const mile12 = await call('POST', '/baskets', {
@@ -88,8 +92,8 @@ const mile12 = await call('POST', '/baskets', {
     { label: 'Tunde', tag: tunde.user.tag, amountKobo: 800_000 },
   ],
 }, ada.token);
-await call('POST', `/baskets/${mile12.id}/shares/${mile12.shares[1].id}/pay`, undefined, kemi.token);
-await call('POST', `/baskets/${mile12.id}/shares/${mile12.shares[0].id}/pay`, undefined, ada.token);
+await call('POST', `/baskets/${mile12.id}/shares/${mile12.shares[1].id}/pay`, { pin: PIN }, kemi.token);
+await call('POST', `/baskets/${mile12.id}/shares/${mile12.shares[0].id}/pay`, { pin: PIN }, ada.token);
 
 console.log(`Seeded. Sign in as ada@splitit.test / marketday2026 (${ada.user.tag}).`);
 console.log(`Codes: ${rice.code} (Chioma's rice), ${mile12.code} (Ada's Mile 12), ${oil.code} (done)`);

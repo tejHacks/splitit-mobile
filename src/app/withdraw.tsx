@@ -8,6 +8,7 @@ import { naira, NAIRA, parseNaira, transferFee } from '@/lib/money';
 import { keys, refreshMoney, useWallet } from '@/lib/query';
 import type { Bank } from '@/lib/types';
 import { Amount, Button, Field, Leader, Notice, Rule, Screen, SheetHeader, Txt } from '@/ui/kit';
+import { useConfirmWithPin } from '@/ui/pin';
 import { usePalette } from '@/ui/theme';
 
 export default function Withdraw() {
@@ -21,6 +22,7 @@ export default function Withdraw() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<null | { status: string; amountKobo: number; accountName: string; bankName: string }>(null);
+  const { confirm, sheet } = useConfirmWithPin();
 
   const amount = parseNaira(text);
   const fee = amount ? transferFee(amount) : 0;
@@ -36,11 +38,14 @@ export default function Withdraw() {
   });
 
   async function send() {
-    if (!amount || !bank) return;
+    if (!amount || !bank || !resolved.data) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await api.withdraw({ amountKobo: amount, bankCode: bank.code, accountNumber: account });
+      const r = await confirm('Withdraw', `Send ${naira(amount)} to ${resolved.data.accountName}, ${bank.name}.`, (pin) =>
+        api.withdraw({ amountKobo: amount, bankCode: bank.code, accountNumber: account, pin }),
+      );
+      if (!r) return; // backed out
       await refreshMoney();
       void Haptics.notificationAsync(r.status === 'failed' ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Success);
       setDone(r);
@@ -120,6 +125,7 @@ export default function Withdraw() {
       ) : null}
       {error ? <Notice>{error}</Notice> : null}
 
+      {sheet}
       <BankPicker visible={picking} banks={banks.data ?? []} onClose={() => setPicking(false)} onPick={(b) => { setBank(b); setPicking(false); }} />
     </Screen>
   );

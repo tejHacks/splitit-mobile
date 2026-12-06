@@ -1,3 +1,4 @@
+/// <reference types="jest" />
 import { evenSplit, naira, parseNaira, splitNaira, topupQuote, transferFee } from '@/lib/money';
 
 describe('money', () => {

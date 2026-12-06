@@ -1,14 +1,14 @@
-import cors from 'cors';
 import express, { type ErrorRequestHandler, type Request } from 'express';
-import rateLimit from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit, type Options } from 'express-rate-limit';
 import helmet from 'helmet';
 import { z, ZodError } from 'zod';
-import { requireAuth, userId, type Tokens } from './auth.ts';
+import { requireAuth, sessionId, userId, type Tokens } from './auth.ts';
 import type { Deps } from './deps.ts';
 import { HttpError, notFound } from './errors.ts';
 import { topupQuote, transferFee } from './money.ts';
 import { mockPayments } from './paystack.ts';
 import * as baskets from './services/baskets.ts';
+import * as security from './services/security.ts';
 import * as users from './services/users.ts';
 import * as wallet from './services/wallet.ts';
 
@@ -24,7 +24,10 @@ const schemas = {
   login: z.object({ identifier: z.string().min(3).max(120), password: z.string().min(1).max(200) }),
   topup: z.object({ amountKobo: kobo }),
   resolve: z.object({ bankCode: z.string().min(2).max(10), accountNumber: z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits') }),
-  withdraw: z.object({ amountKobo: kobo, bankCode: z.string().min(2).max(10), accountNumber: z.string().regex(/^\d{10}$/) }),
+  withdraw: z.object({ amountKobo: kobo, bankCode: z.string().min(2).max(10), accountNumber: z.string().regex(/^\d{10}$/), pin: z.string().max(8).optional() }),
+  pay: z.object({ pin: z.string().max(8).optional() }).default({}),
+  setPin: z.object({ password: z.string().min(1).max(200), pin: z.string().max(8) }),
+  password: z.object({ password: z.string().min(1).max(200) }),
   basket: z.object({
     title: z.string().trim().min(2, 'Name the basket').max(80),
     totalKobo: kobo,
@@ -38,13 +41,35 @@ const schemas = {
 
 const param = (req: Request, name: string) => String(req.params[name]);
 
-export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number } = {}) {
+/** Device label for the "where you're signed in" list. Never trusted for anything else. */
+const deviceOf = (req: Request) => (req.header('x-device') ?? req.header('user-agent') ?? '').replace(/[^\w .,()/-]/g, '').slice(0, 120);
+
+export function createApp(deps: Deps, tokens: Tokens, opts: { relaxLimits?: boolean } = {}) {
   const app = express();
-  const auth = requireAuth(tokens);
+  const auth = requireAuth(tokens, (sid, uid) => security.sessionIsLive(deps.db, sid, uid));
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(helmet());
-  app.use(cors());
+  // No CORS: the API is for the app, not for other websites, so browsers get no cross-origin access.
+
+  // Rate limits. Signed-in routes count per account, so one phone can't hammer
+  // Paystack lookups or guess basket codes; everything else counts per IP.
+  const scale = opts.relaxLimits ? 1000 : 1;
+  const limiter = (limit: number, windowMinutes: number, message: string, perUser = true) =>
+    rateLimit({
+      windowMs: windowMinutes * 60_000,
+      limit: limit * scale,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      message: { error: message, code: 'rate_limited' },
+      keyGenerator: ((req, res) => (perUser && res.locals.userId ? `u:${res.locals.userId}` : `ip:${ipKeyGenerator(req.ip ?? '')}`)) as Options['keyGenerator'],
+    });
+  const everything = limiter(600, 15, 'Slow down a little and try again in a few minutes.', false);
+  const authLimiter = limiter(20, 15, 'Too many attempts. Wait a few minutes.', false);
+  const lookups = limiter(30, 15, 'Too many account lookups. Wait a few minutes.');
+  const codeLookups = limiter(40, 15, 'Too many basket codes tried. Wait a few minutes.');
+  const moneyOut = limiter(20, 15, 'Too many payments in a short time. Wait a few minutes.');
+  app.use(everything);
 
   // Paystack webhook: needs the raw bytes to check the signature, so it comes before express.json().
   app.post('/webhooks/paystack', express.raw({ type: '*/*', limit: '200kb' }), async (req, res) => {
@@ -72,17 +97,48 @@ export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number
   });
 
   // ---- Accounts ----
-  const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: opts.authLimit ?? 20, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many attempts. Wait a few minutes.' } });
-
   app.post('/auth/signup', authLimiter, async (req, res) => {
     const user = await users.signup(deps.db, schemas.signup.parse(req.body));
-    res.status(201).json({ user, token: await tokens.sign(user.id) });
+    const sid = await security.startSession(deps.db, user.id, deviceOf(req));
+    res.status(201).json({ user, token: await tokens.sign({ userId: user.id, sessionId: sid }) });
   });
 
   app.post('/auth/login', authLimiter, async (req, res) => {
     const { identifier, password } = schemas.login.parse(req.body);
     const user = await users.login(deps.db, identifier, password);
-    res.json({ user, token: await tokens.sign(user.id) });
+    const sid = await security.startSession(deps.db, user.id, deviceOf(req));
+    res.json({ user, token: await tokens.sign({ userId: user.id, sessionId: sid }) });
+  });
+
+  app.post('/auth/logout', auth, async (_req, res) => {
+    await security.revokeSession(deps.db, sessionId(res));
+    res.json({ ok: true });
+  });
+
+  /** Signs out every other phone. Use after losing a phone or sharing a password. */
+  app.post('/auth/logout-others', auth, async (_req, res) => {
+    res.json({ signedOut: await security.revokeAllSessions(deps.db, userId(res), sessionId(res)) });
+  });
+
+  app.get('/sessions', auth, async (_req, res) => {
+    res.json(await security.listSessions(deps.db, userId(res), sessionId(res)));
+  });
+
+  app.put('/me/pin', auth, authLimiter, async (req, res) => {
+    const { password, pin } = schemas.setPin.parse(req.body);
+    await security.setPin(deps.db, userId(res), password, pin);
+    res.json(await users.me(deps.db, userId(res)));
+  });
+
+  /** Checks the PIN (same lockout as payments), e.g. before saving it behind Face ID. */
+  app.post('/me/pin/verify', auth, moneyOut, async (req, res) => {
+    await security.requirePin(deps.db, userId(res), schemas.pay.parse(req.body ?? {}).pin);
+    res.json({ ok: true });
+  });
+
+  app.delete('/me', auth, authLimiter, async (req, res) => {
+    await users.deleteAccount(deps.db, userId(res), schemas.password.parse(req.body).password);
+    res.json({ deleted: true });
   });
 
   app.get('/me', auth, async (_req, res) => {
@@ -115,13 +171,15 @@ export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number
     res.json(await deps.payments.listBanks());
   });
 
-  app.post('/banks/resolve', auth, async (req, res) => {
+  app.post('/banks/resolve', auth, lookups, async (req, res) => {
     const { bankCode, accountNumber } = schemas.resolve.parse(req.body);
     res.json(await wallet.resolveBankAccount(deps, bankCode, accountNumber));
   });
 
-  app.post('/wallet/withdrawals', auth, async (req, res) => {
-    res.status(201).json(await wallet.withdraw(deps, userId(res), schemas.withdraw.parse(req.body)));
+  app.post('/wallet/withdrawals', auth, moneyOut, async (req, res) => {
+    const { pin, ...input } = schemas.withdraw.parse(req.body);
+    await security.requirePin(deps.db, userId(res), pin);
+    res.status(201).json(await wallet.withdraw(deps, userId(res), input));
   });
 
   // ---- Baskets ----
@@ -131,7 +189,7 @@ export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number
   app.get('/baskets', auth, async (_req, res) => {
     res.json(await baskets.listBaskets(deps.db, userId(res)));
   });
-  app.get('/baskets/code/:code', auth, async (req, res) => {
+  app.get('/baskets/code/:code', auth, codeLookups, async (req, res) => {
     res.json(await baskets.findByCode(deps.db, param(req, 'code'), userId(res)));
   });
   app.get('/baskets/:id', auth, async (req, res) => {
@@ -140,7 +198,8 @@ export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number
   app.post('/baskets/:id/shares/:shareId/claim', auth, async (req, res) => {
     res.json(await baskets.claimShare(deps.db, userId(res), param(req, 'id'), param(req, 'shareId')));
   });
-  app.post('/baskets/:id/shares/:shareId/pay', auth, async (req, res) => {
+  app.post('/baskets/:id/shares/:shareId/pay', auth, moneyOut, async (req, res) => {
+    await security.requirePin(deps.db, userId(res), schemas.pay.parse(req.body ?? {}).pin);
     res.json(await baskets.payShare(deps.db, userId(res), param(req, 'id'), param(req, 'shareId')));
   });
   app.post('/baskets/:id/shares/:shareId/cash', auth, async (req, res) => {
@@ -197,7 +256,7 @@ export function createApp(deps: Deps, tokens: Tokens, opts: { authLimit?: number
     if (err instanceof ZodError) {
       res.status(400).json({ error: err.issues[0]?.message ?? 'Check your input' });
     } else if (err instanceof HttpError) {
-      res.status(err.status).json({ error: err.message });
+      res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
     } else if ((err as { type?: string }).type === 'entity.parse.failed') {
       res.status(400).json({ error: 'Invalid JSON' });
     } else {

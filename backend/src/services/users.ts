@@ -3,6 +3,7 @@ import { hashPassword, verifyPassword } from '../auth.ts';
 import type { Db } from '../db.ts';
 import { HttpError, badRequest, conflict, notFound } from '../errors.ts';
 import { newId } from '../ids.ts';
+import { assertLoginAllowed, recordLoginFailure, recordLoginSuccess } from './security.ts';
 
 export function normalizePhone(raw: string): string {
   let p = raw.replace(/[\s()-]/g, '');
@@ -19,10 +20,12 @@ export const normalizeTag = (raw: string) => {
 
 interface UserRow {
   id: string; full_name: string; email: string; phone: string; tag: string; balance_kobo: number; password_hash: string;
+  pin_hash: string | null; login_locked_until: Date | null;
 }
 
-export const publicUser = (u: Omit<UserRow, 'password_hash'>) => ({
+export const publicUser = (u: UserRow) => ({
   id: u.id, fullName: u.full_name, email: u.email, phone: u.phone, tag: u.tag, balanceKobo: u.balance_kobo,
+  hasPin: !!u.pin_hash,
 });
 
 export async function signup(db: Db, input: { fullName: string; email: string; phone: string; password: string }) {
@@ -60,9 +63,14 @@ export async function login(db: Db, identifier: string, password: string) {
     try { [column, value] = ['phone', normalizePhone(id)]; } catch { /* fall through to a generic failure */ }
   }
   const [u] = await db.query<UserRow>(`SELECT * FROM users WHERE ${column} = $1`, [value]);
+  if (u) assertLoginAllowed(u.login_locked_until);
   // Same message and similar timing whether the account exists or not.
   const ok = await verifyPassword(password, u?.password_hash ?? 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AAAA');
-  if (!u || !ok) throw new HttpError(401, 'Wrong email/phone or password.');
+  if (!u || !ok) {
+    if (u) await recordLoginFailure(db, u.id);
+    throw new HttpError(401, 'Wrong email/phone or password.');
+  }
+  await recordLoginSuccess(db, u.id);
   return publicUser(u);
 }
 
@@ -77,4 +85,41 @@ export async function findByTag(db: Db, raw: string) {
   const [u] = await db.query<{ full_name: string; tag: string }>('SELECT full_name, tag FROM users WHERE tag = $1', [normalizeTag(raw)]);
   if (!u) throw notFound(`No one on SplitIt is ${normalizeTag(raw)}.`);
   return { fullName: u.full_name, tag: u.tag };
+}
+
+/**
+ * Deletes an account (App Store and Play require this). Money records must stay for
+ * the ledger, so the person's details are wiped instead of the row. Only allowed
+ * once no money is waiting on them.
+ */
+export async function deleteAccount(db: Db, userId: string, password: string) {
+  const [u] = await db.query<UserRow>('SELECT * FROM users WHERE id = $1', [userId]);
+  if (!u) throw new HttpError(401, 'Account not found. Sign in again.');
+  assertLoginAllowed(u.login_locked_until);
+  if (!(await verifyPassword(password, u.password_hash))) {
+    await recordLoginFailure(db, userId);
+    throw new HttpError(403, 'That password is wrong.', 'password_wrong');
+  }
+  if (u.balance_kobo > 0) throw conflict('Withdraw the money in your wallet first.');
+  const [open] = await db.query(
+    `SELECT 1 FROM baskets b WHERE b.status IN ('collecting', 'funded')
+       AND (b.organizer_id = $1 OR EXISTS (SELECT 1 FROM shares s WHERE s.basket_id = b.id AND s.user_id = $1 AND s.status = 'paid'))
+     LIMIT 1`,
+    [userId],
+  );
+  if (open) throw conflict('You have money in a basket that is still open. Wait for it to close, or cancel it if it is yours.');
+  const [pending] = await db.query(`SELECT 1 FROM withdrawals WHERE user_id = $1 AND status = 'pending' LIMIT 1`, [userId]);
+  if (pending) throw conflict('A withdrawal is still on its way. Try again once it lands.');
+
+  const gone = userId.slice(-8);
+  await db.tx(async (sql) => {
+    await sql.query(
+      `UPDATE users SET full_name = 'Deleted user', email = $2, phone = $3, tag = $4,
+         password_hash = '!', pin_hash = NULL WHERE id = $1`,
+      [userId, `deleted+${userId}@splitit.invalid`, `deleted:${userId}`, `@deleted${gone}`],
+    );
+    await sql.query(`UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
+    // Unpaid shares they had claimed go back to being open for someone else.
+    await sql.query(`UPDATE shares SET user_id = NULL WHERE user_id = $1 AND status = 'unpaid'`, [userId]);
+  });
 }
